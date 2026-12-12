@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">PetikChord</string>
+    <string name="nav_detector">Deteksi</string>
+    <string name="nav_song">Lagu</string>
+    <string name="nav_library">Kamus</string>
+    <string name="nav_tuner">Stempel</string>
+    <string name="btn_start_listening">Mulai Dengarkan</string>
+    <string name="btn_stop_listening">Hentikan Mikrofon</string>
+    <string name="btn_grant_mic">Izinkan Mikrofon &amp; Mulai</string>
+    <string name="prompt_strum_guitar">Petik gitar Anda sekarang…</string>
+    <string name="hero_subtitle">Mainkan chord pada gitar akustik atau elektrik Anda. PetikChord menganalisis harmoni senar secara instan.</string>
+    <string name="mic_permission_rationale">Izin mikrofon diperlukan untuk menangkap suara petikan gitar nyata Anda secara real-time tanpa menyimpan rekaman.</string>
+    <string name="clear_history">Hapus</string>
+    <string name="listen_chord">Dengarkan</string>
+</resources>

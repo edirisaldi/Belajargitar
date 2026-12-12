@@ -1,0 +1,6 @@
+{
+  "name": "PetikChord",
+  "description": "Deteksi chord gitar secara real-time langsung dari petikan gitar nyata Anda.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
