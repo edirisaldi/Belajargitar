@@ -48,23 +48,48 @@ jobs:
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Restore debug keystore
+      - name: Restore or generate debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          NEED_GEN=0
+          if [ ! -f debug.keystore ]; then
+            NEED_GEN=1
+          else
+            # Regenerate if keystore cannot be read or certificate Valid-from date is in the future on the CI runner
+            python3 - <<'PY' || NEED_GEN=1
+          import subprocess, re, datetime
+          out = subprocess.check_output(
+              ["keytool", "-list", "-v", "-keystore", "debug.keystore", "-storepass", "android", "-alias", "androiddebugkey"],
+              text=True, stderr=subprocess.STDOUT
+          )
+          m = re.search(r"Valid from:\s*(.+?)\s+until:", out)
+          if m:
+              raw = m.group(1).strip()
+              # Strip timezone abbreviation like UTC/PST for simple comparison
+              cleaned = re.sub(r"\s+[A-Z]{2,5}\s+", " ", raw)
+              dt = datetime.datetime.strptime(cleaned, "%a %b %d %H:%M:%S %Y")
+              if dt > datetime.datetime.utcnow() + datetime.timedelta(days=1):
+                  raise SystemExit(1)
+          PY
+          fi
+          if [ "$NEED_GEN" -eq 1 ]; then
+            rm -f debug.keystore
+            keytool -genkeypair -noprompt -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: ./gradlew :app:lintDebug --no-daemon
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload test & lint reports
         if: always()
