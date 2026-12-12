@@ -26,20 +26,20 @@ enum class ChordStabilityPreset(
   STABIL(
     label = "Stabil (Fokus Gitar)",
     switchPenalty = 1.65f,
-    minSegmentMs = 1500L,
-    windowRadiusFrames = 8,
+    minSegmentMs = 1400L,
+    windowRadiusFrames = 10,
   ),
   SEDANG(
     label = "Seimbang",
     switchPenalty = 1.05f,
-    minSegmentMs = 1000L,
-    windowRadiusFrames = 5,
+    minSegmentMs = 950L,
+    windowRadiusFrames = 7,
   ),
   CEPAT(
     label = "Progresi Cepat",
     switchPenalty = 0.60f,
-    minSegmentMs = 650L,
-    windowRadiusFrames = 3,
+    minSegmentMs = 600L,
+    windowRadiusFrames = 4,
   ),
 }
 
@@ -97,7 +97,7 @@ data class SongAnalysisResult(
 class SongChordAnalyzer(
   private val targetSampleRate: Int = 44100,
   private val fftSize: Int = 8192,
-  private val hopSize: Int = 4096,
+  private val hopSize: Int = 2048,
 ) {
 
   private val songQualities = listOf(
@@ -117,6 +117,7 @@ class SongChordAnalyzer(
     sensitivity: SensitivityLevel,
     notation: PitchNotation,
     stabilityPreset: ChordStabilityPreset = ChordStabilityPreset.STABIL,
+    simpleChordsOnly: Boolean = true,
     onProgress: (Float) -> Unit,
   ): SongAnalysisResult = withContext(Dispatchers.IO) {
     val fileName = resolveFileName(context, uri)
@@ -306,6 +307,7 @@ class SongChordAnalyzer(
         rmsThreshold = sensitivity.rmsThreshold * 0.55f,
         notation = notation,
         preset = stabilityPreset,
+        simpleChordsOnly = simpleChordsOnly,
       )
 
       val uniqueVoicings = segments
@@ -350,6 +352,7 @@ class SongChordAnalyzer(
     rmsThreshold: Float,
     notation: PitchNotation,
     preset: ChordStabilityPreset,
+    simpleChordsOnly: Boolean = true,
   ): SongAnalysisResult {
     if (result.rawFrames.isEmpty()) return result
     val newSegments = decodeGuitarChordSequence(
@@ -358,6 +361,7 @@ class SongChordAnalyzer(
       rmsThreshold = rmsThreshold * 0.55f,
       notation = notation,
       preset = preset,
+      simpleChordsOnly = simpleChordsOnly,
     )
     return result.copy(
       segments = newSegments,
@@ -374,13 +378,15 @@ class SongChordAnalyzer(
     rmsThreshold: Float,
     notation: PitchNotation,
     preset: ChordStabilityPreset = ChordStabilityPreset.STABIL,
+    simpleChordsOnly: Boolean = true,
   ): List<SongChordSegment> {
     if (rawFrames.isEmpty()) return emptyList()
 
     val engine = ChordDetectorEngine(sampleRate = targetSampleRate, fftSize = fftSize)
-    val states = ArrayList<Pair<Int, ChordQuality>>(12 * songQualities.size)
+    val activeQualities = if (simpleChordsOnly) ChordDetectorEngine.SIMPLE_QUALITIES else songQualities
+    val states = ArrayList<Pair<Int, ChordQuality>>(12 * activeQualities.size)
     for (r in 0 until 12) {
-      for (q in songQualities) {
+      for (q in activeQualities) {
         states.add(r to q)
       }
     }

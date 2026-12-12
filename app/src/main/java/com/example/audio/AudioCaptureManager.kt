@@ -21,6 +21,7 @@ data class AnalysisConfig(
   val sensitivity: SensitivityLevel = SensitivityLevel.MEDIUM,
   val a4ReferenceHz: Float = 440f,
   val notation: PitchNotation = PitchNotation.SHARP,
+  val simpleChordsOnly: Boolean = true,
 )
 
 /**
@@ -92,6 +93,7 @@ class AudioCaptureManager(
             rmsThreshold = cfg.sensitivity.rmsThreshold,
             a4ReferenceHz = cfg.a4ReferenceHz,
             notation = cfg.notation,
+            simpleChordsOnly = cfg.simpleChordsOnly,
           )
 
           val finalFrame = if (cfg.mode == AnalysisMode.TUNER && baseFrame.isSignalActive) {

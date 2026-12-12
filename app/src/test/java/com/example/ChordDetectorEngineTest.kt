@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.audio.CapoHelper
 import com.example.audio.ChordDetectorEngine
 import com.example.audio.ChordMatch
 import com.example.audio.ChordQuality
@@ -8,6 +9,7 @@ import com.example.audio.PitchNotation
 import com.example.audio.RawSongChromaFrame
 import com.example.audio.SensitivityLevel
 import com.example.audio.SongChordAnalyzer
+import com.example.audio.SongChordSegment
 import com.example.audio.YinPitchDetector
 import com.example.data.GuitarChordCatalog
 import org.junit.Assert.assertEquals
@@ -208,5 +210,101 @@ class ChordDetectorEngineTest {
     assertEquals(0L, segments[0].startMs)
     assertEquals("G", segments[1].chord.displayName)
     assertEquals(4400L, segments[1].endMs)
+  }
+
+  @Test
+  fun `capo helper transposes sounding chords to open shapes and recommends optimal fret`() {
+    // Sounding Bb (10) with Capo Fret 3 -> G shape (7)
+    assertEquals(7, CapoHelper.transposeRootForCapo(10, 3))
+    // Sounding F (5) with Capo Fret 1 -> E shape (4)
+    assertEquals(4, CapoHelper.transposeRootForCapo(5, 1))
+    // Sounding C (0) with Capo Fret 2 -> Bb (10)
+    assertEquals(10, CapoHelper.transposeRootForCapo(0, 2))
+
+    fun seg(id: Long, root: Int, quality: ChordQuality, startMs: Long, endMs: Long): SongChordSegment {
+      val match = ChordMatch(
+        rootIndex = root,
+        quality = quality,
+        displayName = quality.formatName(root, PitchNotation.SHARP),
+        subtitleIndonesian = quality.formatIndonesianSubtitle(root, PitchNotation.SHARP),
+        confidence = 0.9f,
+        activeNotes = quality.chordNotes(root, PitchNotation.SHARP),
+        bassNote = null,
+      )
+      return SongChordSegment(
+        id = id,
+        startMs = startMs,
+        endMs = endMs,
+        chord = match,
+        voicing = GuitarChordCatalog.getVoicing(root, quality),
+      )
+    }
+
+    // Barre progression: G# (8), D# (3), Fm (5), C# (1) -> Capo Fret 1 yields G, D, Em, C!
+    val segments = listOf(
+      seg(1L, 8, ChordQuality.MAJOR, 0L, 2000L),
+      seg(2L, 3, ChordQuality.MAJOR, 2000L, 4000L),
+      seg(3L, 5, ChordQuality.MINOR, 4000L, 6000L),
+      seg(4L, 1, ChordQuality.MAJOR, 6000L, 8000L),
+    )
+
+    val rec = CapoHelper.recommendBestCapo(segments, PitchNotation.SHARP)
+    assertNotNull(rec)
+    assertEquals(1, rec!!.recommendedFret)
+    assertEquals(100, rec.openChordPercent)
+    assertEquals(listOf("G", "D", "Em", "C"), rec.previewChords)
+  }
+
+  @Test
+  fun `live engine transitions between C major and G major within 3 frames`() {
+    val engine = ChordDetectorEngine(sampleRate = 44100, fftSize = 8192)
+    val cFrame = synthesizeGuitarChordFrame(listOf(-1, 3, 2, 0, 1, 0))
+    val gFrame = synthesizeGuitarChordFrame(listOf(3, 2, 0, 0, 0, 3))
+
+    repeat(3) {
+      engine.analyzeFrame(cFrame, SensitivityLevel.MEDIUM.rmsThreshold)
+    }
+    var switched: ChordMatch? = null
+    repeat(3) {
+      switched = engine.analyzeFrame(gFrame, SensitivityLevel.MEDIUM.rmsThreshold).detectedChord
+    }
+
+    assertNotNull(switched)
+    assertEquals("G", switched!!.displayName)
+  }
+
+  @Test
+  fun `beginner simple mode restricts song chords to major and minor only`() {
+    val analyzer = SongChordAnalyzer()
+    // Cmaj7 chroma (C, E, G, B) repeated across 20 frames (2s)
+    val cmaj7Chroma = FloatArray(12).apply {
+      this[0] = 1.0f // C
+      this[4] = 0.9f // E
+      this[7] = 0.8f // G
+      this[11] = 0.85f // B (maj7)
+    }
+    val cBass = FloatArray(12).apply { this[0] = 1.0f }
+    val frames = (0 until 20).map { i ->
+      RawSongChromaFrame(
+        timestampMs = i * 100L,
+        rms = 0.14f,
+        tonality = 0.9f,
+        chroma = cmaj7Chroma,
+        bassChroma = cBass,
+      )
+    }
+
+    val simpleSegments = analyzer.decodeGuitarChordSequence(
+      rawFrames = frames,
+      totalDurationMs = 2000L,
+      rmsThreshold = 0.01f,
+      notation = PitchNotation.SHARP,
+      preset = ChordStabilityPreset.STABIL,
+      simpleChordsOnly = true,
+    )
+
+    assertEquals(1, simpleSegments.size)
+    assertEquals(ChordQuality.MAJOR, simpleSegments[0].chord.quality)
+    assertEquals("C", simpleSegments[0].chord.displayName)
   }
 }

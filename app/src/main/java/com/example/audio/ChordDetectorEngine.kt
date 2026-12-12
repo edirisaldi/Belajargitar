@@ -92,6 +92,7 @@ class ChordDetectorEngine(
     rmsThreshold: Float = SensitivityLevel.MEDIUM.rmsThreshold,
     a4ReferenceHz: Float = 440f,
     notation: PitchNotation = PitchNotation.SHARP,
+    simpleChordsOnly: Boolean = true,
   ): AudioAnalysisFrame {
     val features = extractRawGuitarFeatures(
       samples = samples,
@@ -102,15 +103,15 @@ class ChordDetectorEngine(
     val rmsDb = features.rmsDb
 
     val isSignalActive = rms >= rmsThreshold
-    val isStrumOnset = isSignalActive && rms > prevRms * 1.85f && rms > rmsThreshold * 1.9f
+    val isStrumOnset = isSignalActive && rms > prevRms * 1.38f && rms > rmsThreshold * 1.6f
 
     if (!isSignalActive) {
       silentFrames++
       for (i in 0 until 12) {
-        smoothedChroma[i] *= 0.82f
-        smoothedBassChroma[i] *= 0.82f
+        smoothedChroma[i] *= 0.80f
+        smoothedBassChroma[i] *= 0.80f
       }
-      if (silentFrames > 34) {
+      if (silentFrames > 32) {
         lastStableChord = null
         candidateKey = null
         candidateStreak = 0
@@ -123,16 +124,30 @@ class ChordDetectorEngine(
         isStrumOnset = false,
         chroma = smoothedChroma.copyOf(),
         spectrumBands = extractSpectrumBands(magnitudes),
-        detectedChord = if (silentFrames <= 34) lastStableChord else null,
+        detectedChord = if (silentFrames <= 32) lastStableChord else null,
         tunerPitch = null,
       )
     }
 
     silentFrames = 0
 
-    // Attenuate percussive/pick-scrape frames via tonality factor
+    // Measure harmonic change between incoming frame and current smoothed chroma
+    val rawNormChroma = normalizeVector(features.chroma)
+    val prevNormChroma = normalizeVector(smoothedChroma)
+    var chromaFlux = 0f
+    for (i in 0 until 12) {
+      chromaFlux += abs(rawNormChroma[i] - prevNormChroma[i])
+    }
+    val isHarmonicChange = chromaFlux > 2.4f && features.tonality >= 0.45f
+
+    // Attenuate percussive/pick-scrape frames via tonality factor while responding fast to real chord changes
     val tonalityGate = features.tonality.coerceIn(0.25f, 1.0f)
-    val alpha = (if (isStrumOnset) 0.62f else 0.28f) * tonalityGate
+    val baseAlpha = when {
+      isStrumOnset -> 0.72f
+      isHarmonicChange -> 0.54f
+      else -> 0.36f
+    }
+    val alpha = (baseAlpha * tonalityGate).coerceIn(0.18f, 0.78f)
     for (i in 0 until 12) {
       smoothedChroma[i] = smoothedChroma[i] * (1f - alpha) + features.chroma[i] * alpha
       smoothedBassChroma[i] = smoothedBassChroma[i] * (1f - alpha) + features.bassChroma[i] * alpha
@@ -141,9 +156,15 @@ class ChordDetectorEngine(
     val normalizedChroma = normalizeVector(smoothedChroma)
     val normalizedBass = normalizeVector(smoothedBassChroma)
 
-    val rawBest = classifyChord(normalizedChroma, normalizedBass, notation)
+    val allowedQualities = if (simpleChordsOnly) SIMPLE_QUALITIES else ChordQuality.entries
+    val rawBest = classifyChord(
+      chroma = normalizedChroma,
+      bassChroma = normalizedBass,
+      notation = notation,
+      allowedQualities = allowedQualities,
+    )
 
-    val stable = updateHysteresis(rawBest, isStrumOnset)
+    val stable = updateHysteresis(rawBest, isStrumOnset || isHarmonicChange)
     prevRms = rms
 
     return AudioAnalysisFrame(
@@ -407,7 +428,7 @@ class ChordDetectorEngine(
       if (candidateStreak >= 2 || rawBest.confidence >= 0.68f) {
         lastStableChord = rawBest
       }
-    } else if (candidateStreak >= 4 || (candidateStreak >= 3 && rawBest.confidence >= 0.78f)) {
+    } else if (candidateStreak >= 3 || (candidateStreak >= 2 && rawBest.confidence >= 0.72f)) {
       lastStableChord = rawBest
     }
 
@@ -446,5 +467,6 @@ class ChordDetectorEngine(
 
   companion object {
     private val LN_2 = ln(2.0)
+    val SIMPLE_QUALITIES = listOf(ChordQuality.MAJOR, ChordQuality.MINOR)
   }
 }

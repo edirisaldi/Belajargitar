@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.CapoHelper
 import com.example.audio.PitchNotation
 import com.example.audio.SongChordSegment
 import kotlinx.coroutines.launch
@@ -64,6 +65,7 @@ fun MovingChordTimeline(
   positionMs: Long,
   isPlaying: Boolean,
   notation: PitchNotation,
+  capoFret: Int = 0,
   onSeekTo: (Long) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -173,7 +175,8 @@ fun MovingChordTimeline(
             val statusText = when {
               currentSeg != null && nextSeg != null -> {
                 val remSec = ((currentSeg.endMs - positionMs).coerceAtLeast(0L) / 1000f)
-                val nextName = nextSeg.chord.quality.formatName(nextSeg.chord.rootIndex, notation)
+                val nextShapeRoot = CapoHelper.transposeRootForCapo(nextSeg.chord.rootIndex, capoFret)
+                val nextName = nextSeg.chord.quality.formatName(nextShapeRoot, notation)
                 String.format(Locale.US, "Pindah ke %s dalam %.1f dtk", nextName, remSec)
               }
               currentSeg != null -> "Bagian akhir lagu"
@@ -201,7 +204,7 @@ fun MovingChordTimeline(
             val isPast = activeIndex >= 0 && index < activeIndex
             val scale by animateFloatAsState(
               targetValue = if (isActive) 1.04f else 0.94f,
-              animationSpec = spring(stiffness = 420f, dampingRatio = 0.78f),
+              animationSpec = spring(stiffness = 700f, dampingRatio = 0.86f),
               label = "card_scale_${segment.id}",
             )
 
@@ -212,7 +215,8 @@ fun MovingChordTimeline(
               else -> 0f
             }
 
-            val chordName = segment.chord.quality.formatName(segment.chord.rootIndex, notation)
+            val displayVoicing = CapoHelper.transposeVoicingForCapo(segment.voicing, capoFret)
+            val chordName = displayVoicing.displayName(notation)
 
             Surface(
               shape = RoundedCornerShape(18.dp),
@@ -274,7 +278,7 @@ fun MovingChordTimeline(
                 }
 
                 FretboardDiagram(
-                  voicing = segment.voicing,
+                  voicing = displayVoicing,
                   width = 96.dp,
                   height = 106.dp,
                   compact = true,

@@ -65,9 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.CapoHelper
 import com.example.data.GuitarChordVoicing
 import com.example.ui.ChordHistoryItem
 import com.example.ui.MainUiState
+import com.example.ui.components.CapoSelectorCard
 import com.example.ui.components.FretboardDiagram
 import com.example.ui.components.SpectrumAndChromaView
 
@@ -79,6 +81,8 @@ fun DetectorScreen(
   onClearHistory: () -> Unit,
   onPlayDetectedChord: (GuitarChordVoicing) -> Unit,
   onSelectHistoryChord: (ChordHistoryItem) -> Unit,
+  onSelectCapo: (Int) -> Unit,
+  onSelectSimpleChordsOnly: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val scrollState = rememberScrollState()
@@ -98,7 +102,8 @@ fun DetectorScreen(
       StudioHeader(
         isListening = state.isListening,
         isSignalActive = state.isSignalActive,
-        a4Hz = state.settings.a4ReferenceHz.toInt(),
+        simpleChordsOnly = state.settings.simpleChordsOnly,
+        onToggleSimpleChords = { onSelectSimpleChordsOnly(!state.settings.simpleChordsOnly) },
       )
 
       if (!state.hasMicPermission && !state.isListening) {
@@ -119,6 +124,12 @@ fun DetectorScreen(
         onClick = {
           if (state.hasMicPermission) onToggleListening() else onRequestMicAndStart()
         },
+      )
+
+      CapoSelectorCard(
+        capoFret = state.settings.capoFret,
+        onSelectCapo = onSelectCapo,
+        compact = true,
       )
 
       AnimatedVisibility(
@@ -155,6 +166,8 @@ fun DetectorScreen(
 
       ChordHistorySection(
         history = state.chordHistory,
+        capoFret = state.settings.capoFret,
+        notation = state.settings.notation,
         onClearHistory = onClearHistory,
         onSelectHistoryChord = onSelectHistoryChord,
       )
@@ -168,7 +181,8 @@ fun DetectorScreen(
 private fun StudioHeader(
   isListening: Boolean,
   isSignalActive: Boolean,
-  a4Hz: Int,
+  simpleChordsOnly: Boolean,
+  onToggleSimpleChords: () -> Unit,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -193,13 +207,26 @@ private fun StudioHeader(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = if (simpleChordsOnly) {
+          MaterialTheme.colorScheme.primaryContainer
+        } else {
+          MaterialTheme.colorScheme.surfaceVariant
+        },
         shape = RoundedCornerShape(50),
+        modifier = Modifier
+          .clip(RoundedCornerShape(50))
+          .clickable { onToggleSimpleChords() }
+          .testTag("detector_simple_mode_chip"),
       ) {
         Text(
-          text = "A4=${a4Hz}Hz",
+          text = if (simpleChordsOnly) "Pemula" else "Lengkap",
           style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          fontWeight = FontWeight.Bold,
+          color = if (simpleChordsOnly) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
       }
@@ -404,9 +431,15 @@ private fun LiveChordStageCard(
           )
         }
       } else {
+        val capoFret = state.settings.capoFret
+        val notation = state.settings.notation
+        val displayMatch = CapoHelper.transposeMatchForCapo(match, capoFret, notation)
+        val displayVoicing = voicing?.let { CapoHelper.transposeVoicingForCapo(it, capoFret) }
+        val soundingName = match.displayName
+
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
           val isWide = maxWidth >= 480.dp
-          if (isWide && voicing != null) {
+          if (isWide && displayVoicing != null) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -417,15 +450,18 @@ private fun LiveChordStageCard(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 ChordReadoutDetails(
-                  match = match,
-                  voicing = voicing,
+                  match = displayMatch,
+                  soundingName = soundingName,
+                  capoFret = capoFret,
+                  voicing = displayVoicing,
+                  soundingVoicing = voicing,
                   playingChordKey = state.playingChordKey,
                   onPlayChord = onPlayChord,
                 )
               }
               Spacer(modifier = Modifier.width(16.dp))
               FretboardDiagram(
-                voicing = voicing,
+                voicing = displayVoicing,
                 width = 152.dp,
                 height = 176.dp,
               )
@@ -445,16 +481,19 @@ private fun LiveChordStageCard(
                   verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                   ChordReadoutDetails(
-                    match = match,
-                    voicing = voicing,
+                    match = displayMatch,
+                    soundingName = soundingName,
+                    capoFret = capoFret,
+                    voicing = displayVoicing,
+                    soundingVoicing = voicing,
                     playingChordKey = state.playingChordKey,
                     onPlayChord = onPlayChord,
                   )
                 }
-                if (voicing != null) {
+                if (displayVoicing != null) {
                   Spacer(modifier = Modifier.width(10.dp))
                   FretboardDiagram(
-                    voicing = voicing,
+                    voicing = displayVoicing,
                     width = 128.dp,
                     height = 152.dp,
                   )
@@ -472,7 +511,10 @@ private fun LiveChordStageCard(
 @Composable
 private fun ChordReadoutDetails(
   match: com.example.audio.ChordMatch,
+  soundingName: String,
+  capoFret: Int,
   voicing: GuitarChordVoicing?,
+  soundingVoicing: GuitarChordVoicing?,
   playingChordKey: String?,
   onPlayChord: (GuitarChordVoicing) -> Unit,
 ) {
@@ -483,9 +525,9 @@ private fun ChordReadoutDetails(
     MaterialTheme.colorScheme.primary
   }
 
-  Row(
-    verticalAlignment = Alignment.CenterVertically,
+  FlowRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     Surface(
       color = badgeColor.copy(alpha = 0.16f),
@@ -498,6 +540,20 @@ private fun ChordReadoutDetails(
         color = badgeColor,
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
       )
+    }
+    if (capoFret > 0) {
+      Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(50),
+      ) {
+        Text(
+          text = "Capo $capoFret • Bunyi: $soundingName",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onTertiaryContainer,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+      }
     }
     match.bassNote?.let { bass ->
       Surface(
@@ -550,17 +606,20 @@ private fun ChordReadoutDetails(
   }
 
   match.runnerUpName?.let { alt ->
-    Text(
-      text = "Kemungkinan lain: $alt",
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (capoFret == 0) {
+      Text(
+        text = "Kemungkinan lain: $alt",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
   }
 
-  if (voicing != null) {
-    val isPlaying = playingChordKey == "${voicing.rootIndex}:${voicing.quality.name}"
+  val playTarget = soundingVoicing ?: voicing
+  if (playTarget != null) {
+    val isPlaying = playingChordKey == "${playTarget.rootIndex}:${playTarget.quality.name}"
     FilledTonalButton(
-      onClick = { onPlayChord(voicing) },
+      onClick = { onPlayChord(playTarget) },
       modifier = Modifier
         .padding(top = 4.dp)
         .height(48.dp)
@@ -627,6 +686,8 @@ private fun ListenControlButton(
 @Composable
 private fun ChordHistorySection(
   history: List<ChordHistoryItem>,
+  capoFret: Int,
+  notation: com.example.audio.PitchNotation,
   onClearHistory: () -> Unit,
   onSelectHistoryChord: (ChordHistoryItem) -> Unit,
 ) {
@@ -679,6 +740,8 @@ private fun ChordHistorySection(
       ) {
         itemsIndexed(history, key = { _, item -> item.id }) { index, item ->
           val isLatest = index == 0
+          val shapeRoot = CapoHelper.transposeRootForCapo(item.match.rootIndex, capoFret)
+          val displayLabel = item.match.quality.formatName(shapeRoot, notation)
           Surface(
             color = if (isLatest) {
               MaterialTheme.colorScheme.primaryContainer
@@ -701,7 +764,7 @@ private fun ChordHistorySection(
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
               Text(
-                text = item.match.displayName,
+                text = displayLabel,
                 style = MaterialTheme.typography.titleLarge,
                 color = if (isLatest) {
                   MaterialTheme.colorScheme.onPrimaryContainer

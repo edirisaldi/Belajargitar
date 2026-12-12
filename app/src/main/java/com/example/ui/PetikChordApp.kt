@@ -259,6 +259,8 @@ fun PetikChordApp(viewModel: MainViewModel) {
                   )
                   viewModel.playChordPreview(voicing)
                 },
+                onSelectCapo = viewModel::setCapoFret,
+                onSelectSimpleChordsOnly = viewModel::setSimpleChordsOnly,
               )
             }
             composable(ROUTE_SONG) {
@@ -271,6 +273,8 @@ fun PetikChordApp(viewModel: MainViewModel) {
                 onToggleSpeed = viewModel::toggleSongSpeed,
                 onPlayChordPreview = viewModel::playChordPreview,
                 onSelectStabilityPreset = viewModel::setSongStabilityPreset,
+                onSelectCapo = viewModel::setCapoFret,
+                onSelectSimpleChordsOnly = viewModel::setSimpleChordsOnly,
               )
             }
             composable(ROUTE_LIBRARY) {
@@ -279,6 +283,7 @@ fun PetikChordApp(viewModel: MainViewModel) {
                 onQueryChange = viewModel::updateLibraryQuery,
                 onSelectRoot = viewModel::updateLibraryRootFilter,
                 onSelectQuality = viewModel::updateLibraryQualityFilter,
+                onSelectSimpleChordsOnly = viewModel::setSimpleChordsOnly,
                 onPlayChord = viewModel::playChordPreview,
               )
             }
@@ -292,6 +297,7 @@ fun PetikChordApp(viewModel: MainViewModel) {
                 onSensitivityChange = viewModel::setSensitivity,
                 onNotationChange = viewModel::setNotation,
                 onThemeModeChange = viewModel::setThemeMode,
+                onSimpleChordsOnlyChange = viewModel::setSimpleChordsOnly,
               )
             }
           }

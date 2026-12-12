@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.ChordDetectorEngine
 import com.example.audio.ChordQuality
 import com.example.data.GuitarChordCatalog
 import com.example.data.GuitarChordVoicing
@@ -63,22 +64,30 @@ fun ChordLibraryScreen(
   onQueryChange: (String) -> Unit,
   onSelectRoot: (Int?) -> Unit,
   onSelectQuality: (ChordQuality?) -> Unit,
+  onSelectSimpleChordsOnly: (Boolean) -> Unit,
   onPlayChord: (GuitarChordVoicing) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val notation = state.settings.notation
+  val simpleOnly = state.settings.simpleChordsOnly
+  val availableQualities = remember(simpleOnly) {
+    if (simpleOnly) ChordDetectorEngine.SIMPLE_QUALITIES else ChordQuality.entries
+  }
   val filteredChords = remember(
     state.libraryQuery,
     state.librarySelectedRoot,
     state.librarySelectedQuality,
     notation,
+    simpleOnly,
   ) {
     GuitarChordCatalog.searchChords(
       query = state.libraryQuery,
       selectedQuality = state.librarySelectedQuality,
       selectedRoot = state.librarySelectedRoot,
       notation = notation,
-    )
+    ).filter { voicing ->
+      !simpleOnly || voicing.quality in ChordDetectorEngine.SIMPLE_QUALITIES
+    }
   }
 
   var inspectedChord by remember { mutableStateOf<GuitarChordVoicing?>(null) }
@@ -113,7 +122,15 @@ fun ChordLibraryScreen(
         modifier = Modifier
           .fillMaxWidth()
           .testTag("chord_search_input"),
-        placeholder = { Text("Cari chord (mis. Am, Fmaj7, G7)…") },
+        placeholder = {
+          Text(
+            if (simpleOnly) {
+              "Cari chord dasar (mis. C, Am, G, Dm)…"
+            } else {
+              "Cari chord (mis. Am, Fmaj7, G7)…"
+            },
+          )
+        },
         leadingIcon = {
           Icon(
             imageVector = Icons.Rounded.Search,
@@ -133,6 +150,22 @@ fun ChordLibraryScreen(
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
       )
+
+      // Level filter row (Pemula vs Lengkap)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+          selected = simpleOnly,
+          onClick = { onSelectSimpleChordsOnly(true) },
+          label = { Text("Pemula (Mayor & Minor)") },
+          modifier = Modifier.testTag("library_simple_chords_chip"),
+        )
+        FilterChip(
+          selected = !simpleOnly,
+          onClick = { onSelectSimpleChordsOnly(false) },
+          label = { Text("Semua Chord") },
+          modifier = Modifier.testTag("library_advanced_chords_chip"),
+        )
+      }
 
       // Root filter row
       LazyRow(
@@ -167,7 +200,7 @@ fun ChordLibraryScreen(
             label = { Text("Semua Tipe") },
           )
         }
-        items(ChordQuality.entries) { quality ->
+        items(availableQualities) { quality ->
           FilterChip(
             selected = state.librarySelectedQuality == quality,
             onClick = {

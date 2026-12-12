@@ -159,20 +159,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
           }
           val updatedSongResult = current.songState.result?.let { existingResult ->
-            if (loadedSettings.notation != current.settings.notation && existingResult.rawFrames.isNotEmpty()) {
+            val needsResegment = (loadedSettings.notation != current.settings.notation ||
+              loadedSettings.simpleChordsOnly != current.settings.simpleChordsOnly) &&
+              existingResult.rawFrames.isNotEmpty()
+            if (needsResegment) {
               songAnalyzer.resegment(
                 result = existingResult,
                 rmsThreshold = loadedSettings.sensitivity.rmsThreshold,
                 notation = loadedSettings.notation,
                 preset = current.songState.stabilityPreset,
+                simpleChordsOnly = loadedSettings.simpleChordsOnly,
               )
             } else {
               existingResult
             }
           }
+          val clearedLibraryQuality = if (
+            loadedSettings.simpleChordsOnly &&
+            current.librarySelectedQuality != null &&
+            current.librarySelectedQuality !in com.example.audio.ChordDetectorEngine.SIMPLE_QUALITIES
+          ) {
+            null
+          } else {
+            current.librarySelectedQuality
+          }
           current.copy(
             settings = loadedSettings,
             detectedChord = updatedChord,
+            librarySelectedQuality = clearedLibraryQuality,
             songState = current.songState.copy(result = updatedSongResult),
           )
         }
@@ -201,6 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sensitivity = s.settings.sensitivity,
             a4ReferenceHz = s.settings.a4ReferenceHz,
             notation = s.settings.notation,
+            simpleChordsOnly = s.settings.simpleChordsOnly,
           )
         }
         .catch { err ->
@@ -350,6 +365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           sensitivity = currentSettings.sensitivity,
           notation = currentSettings.notation,
           stabilityPreset = currentPreset,
+          simpleChordsOnly = currentSettings.simpleChordsOnly,
           onProgress = { progress ->
             _uiState.update {
               it.copy(songState = it.songState.copy(progress = progress))
@@ -441,6 +457,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           rmsThreshold = current.settings.sensitivity.rmsThreshold,
           notation = current.settings.notation,
           preset = preset,
+          simpleChordsOnly = current.settings.simpleChordsOnly,
         )
       } else {
         existingResult
@@ -477,7 +494,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ),
           )
         }
-        delay(33L)
+        delay(16L)
       }
     }
   }
@@ -496,6 +513,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setThemeMode(mode: AppThemeMode) {
     viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+  }
+
+  fun setCapoFret(fret: Int) {
+    viewModelScope.launch { settingsRepository.setCapoFret(fret) }
+  }
+
+  fun setSimpleChordsOnly(simpleOnly: Boolean) {
+    viewModelScope.launch { settingsRepository.setSimpleChordsOnly(simpleOnly) }
   }
 
   override fun onCleared() {

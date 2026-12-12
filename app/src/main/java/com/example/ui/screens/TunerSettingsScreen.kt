@@ -57,6 +57,7 @@ fun TunerSettingsScreen(
   onSensitivityChange: (SensitivityLevel) -> Unit,
   onNotationChange: (PitchNotation) -> Unit,
   onThemeModeChange: (AppThemeMode) -> Unit,
+  onSimpleChordsOnlyChange: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val scrollState = rememberScrollState()
@@ -254,6 +255,29 @@ fun TunerSettingsScreen(
                   modifier = Modifier.testTag("sensitivity_${level.name.lowercase()}"),
                 )
               }
+            }
+          }
+
+          // Chord Complexity Level
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = "Tingkat Chord",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              FilterChip(
+                selected = state.settings.simpleChordsOnly,
+                onClick = { onSimpleChordsOnlyChange(true) },
+                label = { Text("Pemula (Mayor & Minor)") },
+                modifier = Modifier.testTag("settings_simple_chords_chip"),
+              )
+              FilterChip(
+                selected = !state.settings.simpleChordsOnly,
+                onClick = { onSimpleChordsOnlyChange(false) },
+                label = { Text("Lengkap (Lanjutan)") },
+                modifier = Modifier.testTag("settings_advanced_chords_chip"),
+              )
             }
           }
 

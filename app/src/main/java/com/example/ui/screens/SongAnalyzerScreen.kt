@@ -59,6 +59,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,15 +71,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.CapoHelper
 import com.example.audio.ChordStabilityPreset
 import com.example.audio.SongAnalysisResult
 import com.example.audio.SongChordSegment
 import com.example.data.GuitarChordVoicing
 import com.example.ui.MainUiState
 import com.example.ui.SongAnalyzerUiState
+import com.example.ui.components.CapoSelectorCard
 import com.example.ui.components.FretboardDiagram
 import com.example.ui.components.MovingChordTimeline
 import java.util.Locale
+
+private const val VISUAL_SYNC_LEAD_MS = 170L
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,10 +96,13 @@ fun SongAnalyzerScreen(
   onToggleSpeed: () -> Unit,
   onPlayChordPreview: (GuitarChordVoicing) -> Unit,
   onSelectStabilityPreset: (ChordStabilityPreset) -> Unit,
+  onSelectCapo: (Int) -> Unit,
+  onSelectSimpleChordsOnly: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val songState = state.songState
   val notation = state.settings.notation
+  val capoFret = state.settings.capoFret
   val scrollState = rememberScrollState()
 
   val audioPickerLauncher = rememberLauncherForActivityResult(
@@ -155,13 +163,27 @@ fun SongAnalyzerScreen(
         AnalyzingSongCard(progress = songState.progress)
       } else if (songState.result == null) {
         EmptySongImportCard(onPickSong = launchAudioPicker)
+        CapoSelectorCard(
+          capoFret = capoFret,
+          onSelectCapo = onSelectCapo,
+        )
         ChordStabilitySelector(
           selectedPreset = songState.stabilityPreset,
+          simpleChordsOnly = state.settings.simpleChordsOnly,
           onSelectPreset = onSelectStabilityPreset,
+          onSelectSimpleChordsOnly = onSelectSimpleChordsOnly,
         )
       } else {
         val result = songState.result
-        val activeSegment = songState.currentSegmentAt(songState.positionMs)
+        val capoRecommendation = remember(result.segments, notation) {
+          CapoHelper.recommendBestCapo(result.segments, notation)
+        }
+        val syncPositionMs = if (songState.isPlaying) {
+          (songState.positionMs + VISUAL_SYNC_LEAD_MS).coerceAtMost(result.durationMs)
+        } else {
+          songState.positionMs
+        }
+        val activeSegment = songState.currentSegmentAt(syncPositionMs)
         val activeIndex = result.segments.indexOfFirst { it.id == activeSegment?.id }
         val nextSegment = if (activeIndex >= 0 && activeIndex + 1 < result.segments.size) {
           result.segments[activeIndex + 1]
@@ -240,8 +262,9 @@ fun SongAnalyzerScreen(
         ActiveSongChordStage(
           activeSegment = activeSegment,
           nextSegment = nextSegment,
-          positionMs = songState.positionMs,
+          positionMs = syncPositionMs,
           notation = notation,
+          capoFret = capoFret,
           playingChordKey = state.playingChordKey,
           onPlayChord = onPlayChordPreview,
         )
@@ -251,17 +274,27 @@ fun SongAnalyzerScreen(
           MovingChordTimeline(
             segments = result.segments,
             activeIndex = activeIndex.coerceAtLeast(0),
-            positionMs = songState.positionMs,
+            positionMs = syncPositionMs,
             isPlaying = songState.isPlaying,
             notation = notation,
+            capoFret = capoFret,
             onSeekTo = onSeekTo,
           )
         }
 
-        // Guitar-focus stability preset selector (re-segments instantaneously)
+        // Capo selector with smart recommendation
+        CapoSelectorCard(
+          capoFret = capoFret,
+          onSelectCapo = onSelectCapo,
+          recommendation = capoRecommendation,
+        )
+
+        // Guitar-focus stability & beginner chord complexity selector (re-segments instantaneously)
         ChordStabilitySelector(
           selectedPreset = songState.stabilityPreset,
+          simpleChordsOnly = state.settings.simpleChordsOnly,
           onSelectPreset = onSelectStabilityPreset,
+          onSelectSimpleChordsOnly = onSelectSimpleChordsOnly,
         )
 
         // Waveform Scrubber & Player Controls
@@ -274,11 +307,20 @@ fun SongAnalyzerScreen(
           onToggleSpeed = onToggleSpeed,
         )
 
-        // Unique chords summary
-        if (result.uniqueChords.isNotEmpty()) {
+        // Unique chords summary (transposed to Capo shapes when capoFret > 0)
+        val displayUniqueChords = remember(result.uniqueChords, capoFret) {
+          result.uniqueChords
+            .map { CapoHelper.transposeVoicingForCapo(it, capoFret) }
+            .distinctBy { it.rootIndex to it.quality }
+        }
+        if (displayUniqueChords.isNotEmpty()) {
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-              text = "Chord dalam Lagu Ini (${result.uniqueChords.size})",
+              text = if (capoFret > 0) {
+                "Bentuk Chord Dasar - Capo Fret $capoFret (${displayUniqueChords.size})"
+              } else {
+                "Chord dalam Lagu Ini (${displayUniqueChords.size})"
+              },
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.onBackground,
             )
@@ -287,7 +329,7 @@ fun SongAnalyzerScreen(
               contentPadding = PaddingValues(vertical = 2.dp),
             ) {
               items(
-                items = result.uniqueChords,
+                items = displayUniqueChords,
                 key = { "${it.rootIndex}:${it.quality.name}" },
               ) { voicing ->
                 val isPlaying = state.playingChordKey == "${voicing.rootIndex}:${voicing.quality.name}"
@@ -381,8 +423,9 @@ fun SongAnalyzerScreen(
                         MaterialTheme.colorScheme.onSurfaceVariant
                       },
                     )
+                    val sheetRoot = CapoHelper.transposeRootForCapo(segment.chord.rootIndex, capoFret)
                     Text(
-                      text = segment.chord.quality.formatName(segment.chord.rootIndex, notation),
+                      text = segment.chord.quality.formatName(sheetRoot, notation),
                       style = MaterialTheme.typography.titleLarge,
                       fontWeight = FontWeight.Bold,
                       color = if (isActive) {
@@ -524,12 +567,14 @@ private fun AnalyzingSongCard(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveSongChordStage(
   activeSegment: SongChordSegment?,
   nextSegment: SongChordSegment?,
   positionMs: Long,
   notation: com.example.audio.PitchNotation,
+  capoFret: Int,
   playingChordKey: String?,
   onPlayChord: (GuitarChordVoicing) -> Unit,
 ) {
@@ -579,22 +624,25 @@ private fun ActiveSongChordStage(
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
           AnimatedContent(
-            targetState = activeSegment,
+            targetState = activeSegment to capoFret,
             transitionSpec = {
-              (slideInHorizontally(animationSpec = tween(260)) { it / 4 } + fadeIn(tween(220)))
+              (slideInHorizontally(animationSpec = tween(110)) { it / 6 } + fadeIn(tween(90)))
                 .togetherWith(
-                  slideOutHorizontally(animationSpec = tween(220)) { -it / 4 } + fadeOut(tween(180)),
+                  slideOutHorizontally(animationSpec = tween(90)) { -it / 6 } + fadeOut(tween(80)),
                 )
             },
             label = "active_chord_stage_anim",
-          ) { segment ->
-            val chordName = segment.chord.quality.formatName(segment.chord.rootIndex, notation)
+          ) { (segment, activeCapo) ->
+            val displayVoicing = CapoHelper.transposeVoicingForCapo(segment.voicing, activeCapo)
+            val chordName = displayVoicing.displayName(notation)
+            val soundingName = segment.chord.quality.formatName(segment.chord.rootIndex, notation)
             val subtitle = segment.chord.quality.formatIndonesianSubtitle(
-              segment.chord.rootIndex,
+              displayVoicing.rootIndex,
               notation,
             )
             val nextName = nextSegment?.let {
-              it.chord.quality.formatName(it.chord.rootIndex, notation)
+              val nextShapeRoot = CapoHelper.transposeRootForCapo(it.chord.rootIndex, activeCapo)
+              it.chord.quality.formatName(nextShapeRoot, notation)
             }
             val isPlayingPreview =
               playingChordKey == "${segment.voicing.rootIndex}:${segment.voicing.quality.name}"
@@ -610,9 +658,9 @@ private fun ActiveSongChordStage(
                   modifier = Modifier.weight(1f),
                   verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                  Row(
+                  FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
                     Surface(
                       color = MaterialTheme.colorScheme.primaryContainer,
@@ -624,6 +672,19 @@ private fun ActiveSongChordStage(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                       )
+                    }
+                    if (activeCapo > 0) {
+                      Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(50),
+                      ) {
+                        Text(
+                          text = "Nada asli: $soundingName • Capo $activeCapo",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onTertiaryContainer,
+                          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                      }
                     }
                     if (nextName != null) {
                       Surface(
@@ -670,7 +731,7 @@ private fun ActiveSongChordStage(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 FretboardDiagram(
-                  voicing = segment.voicing,
+                  voicing = displayVoicing,
                   width = if (isWide) 150.dp else 128.dp,
                   height = if (isWide) 172.dp else 150.dp,
                 )
@@ -832,7 +893,9 @@ private fun SongPlayerControlCard(
 @Composable
 private fun ChordStabilitySelector(
   selectedPreset: ChordStabilityPreset,
+  simpleChordsOnly: Boolean,
   onSelectPreset: (ChordStabilityPreset) -> Unit,
+  onSelectSimpleChordsOnly: (Boolean) -> Unit,
 ) {
   Surface(
     shape = RoundedCornerShape(18.dp),
@@ -843,29 +906,58 @@ private fun ChordStabilitySelector(
   ) {
     Column(
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Text(
-        text = "Mode Fokus Chord Gitar",
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Text(
-        text = "Menahan perubahan diagram dari suara vokal, drum, atau melodi cepat agar tetap mengikuti harmoni gitar.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        ChordStabilityPreset.entries.forEach { preset ->
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "Tingkat Kesulitan Chord",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = "Mode Pemula menyederhanakan deteksi hanya ke chord dasar Mayor & Minor.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(
-            selected = selectedPreset == preset,
-            onClick = { onSelectPreset(preset) },
-            label = { Text(preset.label) },
-            modifier = Modifier.testTag("stability_preset_${preset.name.lowercase()}"),
+            selected = simpleChordsOnly,
+            onClick = { onSelectSimpleChordsOnly(true) },
+            label = { Text("Pemula (Dasar)") },
+            modifier = Modifier.testTag("song_simple_chords_chip"),
           )
+          FilterChip(
+            selected = !simpleChordsOnly,
+            onClick = { onSelectSimpleChordsOnly(false) },
+            label = { Text("Lengkap (Lanjutan)") },
+            modifier = Modifier.testTag("song_advanced_chords_chip"),
+          )
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "Mode Fokus Chord Gitar",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = "Menahan perubahan diagram dari suara vokal, drum, atau melodi cepat agar tetap mengikuti harmoni gitar.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          ChordStabilityPreset.entries.forEach { preset ->
+            FilterChip(
+              selected = selectedPreset == preset,
+              onClick = { onSelectPreset(preset) },
+              label = { Text(preset.label) },
+              modifier = Modifier.testTag("stability_preset_${preset.name.lowercase()}"),
+            )
+          }
         }
       }
     }
