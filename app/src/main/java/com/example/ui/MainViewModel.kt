@@ -10,6 +10,7 @@ import com.example.audio.AppThemeMode
 import com.example.audio.AudioCaptureManager
 import com.example.audio.ChordMatch
 import com.example.audio.ChordQuality
+import com.example.audio.ChordStabilityPreset
 import com.example.audio.GuitarSynthesizer
 import com.example.audio.PitchNotation
 import com.example.audio.SensitivityLevel
@@ -45,6 +46,7 @@ data class SongAnalyzerUiState(
   val isPlaying: Boolean = false,
   val positionMs: Long = 0L,
   val playbackSpeed: Float = 1.0f,
+  val stabilityPreset: ChordStabilityPreset = ChordStabilityPreset.STABIL,
 ) {
   fun currentSegmentAt(ms: Long): SongChordSegment? {
     val segs = result?.segments ?: return null
@@ -156,9 +158,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
               activeNotes = ch.quality.chordNotes(ch.rootIndex, loadedSettings.notation),
             )
           }
+          val updatedSongResult = current.songState.result?.let { existingResult ->
+            if (loadedSettings.notation != current.settings.notation && existingResult.rawFrames.isNotEmpty()) {
+              songAnalyzer.resegment(
+                result = existingResult,
+                rmsThreshold = loadedSettings.sensitivity.rmsThreshold,
+                notation = loadedSettings.notation,
+                preset = current.songState.stabilityPreset,
+              )
+            } else {
+              existingResult
+            }
+          }
           current.copy(
             settings = loadedSettings,
             detectedChord = updatedChord,
+            songState = current.songState.copy(result = updatedSongResult),
           )
         }
       }
@@ -327,12 +342,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     songAnalyzeJob = viewModelScope.launch {
       try {
         val currentSettings = _uiState.value.settings
+        val currentPreset = _uiState.value.songState.stabilityPreset
         val result = songAnalyzer.analyzeSong(
           context = getApplication(),
           uri = uri,
           a4ReferenceHz = currentSettings.a4ReferenceHz,
           sensitivity = currentSettings.sensitivity,
           notation = currentSettings.notation,
+          stabilityPreset = currentPreset,
           onProgress = { progress ->
             _uiState.update {
               it.copy(songState = it.songState.copy(progress = progress))
@@ -415,11 +432,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     _uiState.update { it.copy(songState = it.songState.copy(playbackSpeed = nextSpeed)) }
   }
 
+  fun setSongStabilityPreset(preset: ChordStabilityPreset) {
+    _uiState.update { current ->
+      val existingResult = current.songState.result
+      val updatedResult = if (existingResult != null && existingResult.rawFrames.isNotEmpty()) {
+        songAnalyzer.resegment(
+          result = existingResult,
+          rmsThreshold = current.settings.sensitivity.rmsThreshold,
+          notation = current.settings.notation,
+          preset = preset,
+        )
+      } else {
+        existingResult
+      }
+      current.copy(
+        songState = current.songState.copy(
+          stabilityPreset = preset,
+          result = updatedResult,
+        ),
+      )
+    }
+  }
+
   fun clearSongAnalysis() {
     songAnalyzeJob?.cancel()
     songTickerJob?.cancel()
     songPlayer.release()
-    _uiState.update { it.copy(songState = SongAnalyzerUiState()) }
+    _uiState.update {
+      it.copy(
+        songState = SongAnalyzerUiState(stabilityPreset = it.songState.stabilityPreset),
+      )
+    }
   }
 
   private fun startSongTicker() {

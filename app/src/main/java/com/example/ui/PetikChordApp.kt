@@ -270,6 +270,7 @@ fun PetikChordApp(viewModel: MainViewModel) {
                 onSkipBy = viewModel::skipSongBy,
                 onToggleSpeed = viewModel::toggleSongSpeed,
                 onPlayChordPreview = viewModel::playChordPreview,
+                onSelectStabilityPreset = viewModel::setSongStabilityPreset,
               )
             }
             composable(ROUTE_LIBRARY) {

@@ -14,8 +14,34 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteOrder
-import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.sqrt
+
+enum class ChordStabilityPreset(
+  val label: String,
+  val switchPenalty: Float,
+  val minSegmentMs: Long,
+  val windowRadiusFrames: Int,
+) {
+  STABIL(
+    label = "Stabil (Fokus Gitar)",
+    switchPenalty = 1.65f,
+    minSegmentMs = 1500L,
+    windowRadiusFrames = 8,
+  ),
+  SEDANG(
+    label = "Seimbang",
+    switchPenalty = 1.05f,
+    minSegmentMs = 1000L,
+    windowRadiusFrames = 5,
+  ),
+  CEPAT(
+    label = "Progresi Cepat",
+    switchPenalty = 0.60f,
+    minSegmentMs = 650L,
+    windowRadiusFrames = 3,
+  ),
+}
 
 data class SongChordSegment(
   val id: Long,
@@ -25,6 +51,33 @@ data class SongChordSegment(
   val voicing: GuitarChordVoicing,
 )
 
+data class RawSongChromaFrame(
+  val timestampMs: Long,
+  val rms: Float,
+  val tonality: Float,
+  val chroma: FloatArray,
+  val bassChroma: FloatArray,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is RawSongChromaFrame) return false
+    return timestampMs == other.timestampMs &&
+      rms == other.rms &&
+      tonality == other.tonality &&
+      chroma.contentEquals(other.chroma) &&
+      bassChroma.contentEquals(other.bassChroma)
+  }
+
+  override fun hashCode(): Int {
+    var result = timestampMs.hashCode()
+    result = 31 * result + rms.hashCode()
+    result = 31 * result + tonality.hashCode()
+    result = 31 * result + chroma.contentHashCode()
+    result = 31 * result + bassChroma.contentHashCode()
+    return result
+  }
+}
+
 data class SongAnalysisResult(
   val uriString: String,
   val fileName: String,
@@ -32,12 +85,14 @@ data class SongAnalysisResult(
   val segments: List<SongChordSegment>,
   val uniqueChords: List<GuitarChordVoicing>,
   val waveformEnvelope: List<Float>,
+  val rawFrames: List<RawSongChromaFrame> = emptyList(),
 )
 
 /**
  * Decodes local audio files (MP3, M4A, WAV, OGG, FLAC, AAC) using MediaExtractor + MediaCodec
- * without requiring broad storage permissions (uses SAF Uri), resamples to 44.1 kHz mono,
- * and computes a timestamped guitar chord progression timeline.
+ * without requiring broad storage permissions (uses SAF Uri), extracts guitar-focused harmonic
+ * features, and applies Viterbi HMM sequence decoding so chords stay locked to guitar harmony
+ * rather than jumping on vocals, drums, or fast passing notes.
  */
 class SongChordAnalyzer(
   private val targetSampleRate: Int = 44100,
@@ -45,12 +100,23 @@ class SongChordAnalyzer(
   private val hopSize: Int = 4096,
 ) {
 
+  private val songQualities = listOf(
+    ChordQuality.MAJOR,
+    ChordQuality.MINOR,
+    ChordQuality.SEVENTH,
+    ChordQuality.MAJOR_SEVENTH,
+    ChordQuality.MINOR_SEVENTH,
+    ChordQuality.SUS4,
+    ChordQuality.SUS2,
+  )
+
   suspend fun analyzeSong(
     context: Context,
     uri: Uri,
     a4ReferenceHz: Float,
     sensitivity: SensitivityLevel,
     notation: PitchNotation,
+    stabilityPreset: ChordStabilityPreset = ChordStabilityPreset.STABIL,
     onProgress: (Float) -> Unit,
   ): SongAnalysisResult = withContext(Dispatchers.IO) {
     val fileName = resolveFileName(context, uri)
@@ -92,7 +158,6 @@ class SongChordAnalyzer(
 
       val engine = ChordDetectorEngine(sampleRate = targetSampleRate, fftSize = fftSize)
       val analysisWindow = FloatArray(fftSize)
-      var windowFill = 0
 
       var sourceSampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
         trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -109,8 +174,8 @@ class SongChordAnalyzer(
       val resampledCollector = FloatRingCollector(capacity = fftSize * 4)
       var totalTargetSamplesProcessed = 0L
 
-      val rawTimeline = ArrayList<RawFramePrediction>()
-      val envelopeSamples = ArrayList<Float>(512)
+      val rawFrames = ArrayList<RawSongChromaFrame>(1024)
+      val envelopeSamples = ArrayList<Float>(1024)
 
       val bufferInfo = MediaCodec.BufferInfo()
       var inputDone = false
@@ -173,28 +238,28 @@ class SongChordAnalyzer(
 
               resampledCollector.append(monoChunk)
 
-              // Feed overlapping hop frames into ChordDetectorEngine
               while (resampledCollector.available() >= fftSize) {
                 resampledCollector.peekInto(analysisWindow, fftSize)
                 resampledCollector.consume(hopSize)
 
-                val frameResult = engine.analyzeFrame(
+                val feats = engine.extractRawGuitarFeatures(
                   samples = analysisWindow,
-                  rmsThreshold = sensitivity.rmsThreshold * 0.7f,
                   a4ReferenceHz = a4ReferenceHz,
-                  notation = notation,
+                  guitarFocusMode = true,
                 )
 
                 val centerSample = totalTargetSamplesProcessed + (fftSize / 2)
                 val timestampMs = (centerSample * 1000L) / targetSampleRate
                 totalTargetSamplesProcessed += hopSize
 
-                envelopeSamples.add((frameResult.rms * 4.5f).coerceIn(0.05f, 1f))
-                rawTimeline.add(
-                  RawFramePrediction(
+                envelopeSamples.add((feats.rms * 4.5f).coerceIn(0.05f, 1f))
+                rawFrames.add(
+                  RawSongChromaFrame(
                     timestampMs = timestampMs,
-                    rms = frameResult.rms,
-                    chord = frameResult.detectedChord,
+                    rms = feats.rms,
+                    tonality = feats.tonality,
+                    chroma = feats.chroma,
+                    bassChroma = feats.bassChroma,
                   ),
                 )
               }
@@ -208,23 +273,23 @@ class SongChordAnalyzer(
         }
       }
 
-      // Process any trailing samples left in collector
-      if (resampledCollector.available() >= 1024 && windowFill >= 0) {
+      if (resampledCollector.available() >= 1024) {
         analysisWindow.fill(0f)
         val rem = min(resampledCollector.available(), fftSize)
         resampledCollector.peekInto(analysisWindow, rem)
-        val frameResult = engine.analyzeFrame(
+        val feats = engine.extractRawGuitarFeatures(
           samples = analysisWindow,
-          rmsThreshold = sensitivity.rmsThreshold * 0.7f,
           a4ReferenceHz = a4ReferenceHz,
-          notation = notation,
+          guitarFocusMode = true,
         )
         val timestampMs = (totalTargetSamplesProcessed * 1000L) / targetSampleRate
-        rawTimeline.add(
-          RawFramePrediction(
+        rawFrames.add(
+          RawSongChromaFrame(
             timestampMs = timestampMs,
-            rms = frameResult.rms,
-            chord = frameResult.detectedChord,
+            rms = feats.rms,
+            tonality = feats.tonality,
+            chroma = feats.chroma,
+            bassChroma = feats.bassChroma,
           ),
         )
       }
@@ -235,13 +300,15 @@ class SongChordAnalyzer(
         (totalTargetSamplesProcessed * 1000L) / targetSampleRate,
       )
 
-      val mergedSegments = buildCleanSegments(
-        rawFrames = rawTimeline,
+      val segments = decodeGuitarChordSequence(
+        rawFrames = rawFrames,
         totalDurationMs = actualDurationMs,
+        rmsThreshold = sensitivity.rmsThreshold * 0.55f,
         notation = notation,
+        preset = stabilityPreset,
       )
 
-      val uniqueVoicings = mergedSegments
+      val uniqueVoicings = segments
         .map { it.voicing }
         .distinctBy { it.rootIndex to it.quality }
 
@@ -253,9 +320,10 @@ class SongChordAnalyzer(
         uriString = uri.toString(),
         fileName = fileName,
         durationMs = actualDurationMs,
-        segments = mergedSegments,
+        segments = segments,
         uniqueChords = uniqueVoicings,
         waveformEnvelope = downsampledEnvelope,
+        rawFrames = rawFrames,
       )
     } finally {
       try {
@@ -270,6 +338,290 @@ class SongChordAnalyzer(
         extractor.release()
       } catch (_: Throwable) {
       }
+    }
+  }
+
+  /**
+   * Re-segments an already decoded song instantaneously when the user changes
+   * stability preset or enharmonic notation.
+   */
+  fun resegment(
+    result: SongAnalysisResult,
+    rmsThreshold: Float,
+    notation: PitchNotation,
+    preset: ChordStabilityPreset,
+  ): SongAnalysisResult {
+    if (result.rawFrames.isEmpty()) return result
+    val newSegments = decodeGuitarChordSequence(
+      rawFrames = result.rawFrames,
+      totalDurationMs = result.durationMs,
+      rmsThreshold = rmsThreshold * 0.55f,
+      notation = notation,
+      preset = preset,
+    )
+    return result.copy(
+      segments = newSegments,
+      uniqueChords = newSegments.map { it.voicing }.distinctBy { it.rootIndex to it.quality },
+    )
+  }
+
+  /**
+   * Global Viterbi HMM decoder over tonality-weighted, beat-smoothed guitar chroma frames.
+   */
+  internal fun decodeGuitarChordSequence(
+    rawFrames: List<RawSongChromaFrame>,
+    totalDurationMs: Long,
+    rmsThreshold: Float,
+    notation: PitchNotation,
+    preset: ChordStabilityPreset = ChordStabilityPreset.STABIL,
+  ): List<SongChordSegment> {
+    if (rawFrames.isEmpty()) return emptyList()
+
+    val engine = ChordDetectorEngine(sampleRate = targetSampleRate, fftSize = fftSize)
+    val states = ArrayList<Pair<Int, ChordQuality>>(12 * songQualities.size)
+    for (r in 0 until 12) {
+      for (q in songQualities) {
+        states.add(r to q)
+      }
+    }
+    val numStates = states.size
+    val numFrames = rawFrames.size
+
+    // 1. Beat/bar-scale tonality-weighted chroma integration
+    val integratedChroma = Array(numFrames) { FloatArray(12) }
+    val integratedBass = Array(numFrames) { FloatArray(12) }
+    val frameActive = BooleanArray(numFrames)
+
+    val radius = preset.windowRadiusFrames
+    for (t in 0 until numFrames) {
+      val start = maxOf(0, t - radius)
+      val end = minOf(numFrames - 1, t + radius)
+      var weightSum = 0f
+      var rmsAccum = 0f
+      val sumChroma = FloatArray(12)
+      val sumBass = FloatArray(12)
+
+      for (j in start..end) {
+        val f = rawFrames[j]
+        rmsAccum += f.rms
+        // Gaussian-like temporal taper + tonality^2 gate suppresses drums & passing vocals
+        val distNorm = (j - t).toFloat() / (radius + 1f)
+        val timeW = 1f - 0.55f * distNorm * distNorm
+        val tonalityW = (f.tonality * f.tonality).coerceAtLeast(0.05f)
+        val energyW = sqrt(f.rms.coerceAtLeast(0f))
+        val w = timeW * tonalityW * energyW
+
+        for (pc in 0 until 12) {
+          sumChroma[pc] += f.chroma[pc] * w
+          sumBass[pc] += f.bassChroma[pc] * w
+        }
+        weightSum += w
+      }
+
+      val avgRms = rmsAccum / (end - start + 1)
+      frameActive[t] = avgRms >= rmsThreshold && weightSum > 1e-6f
+      integratedChroma[t] = engine.normalizeVector(sumChroma)
+      integratedBass[t] = engine.normalizeVector(sumBass)
+    }
+
+    // Filter out leading/trailing or extended silence if every frame is inactive
+    if (frameActive.none { it }) return emptyList()
+
+    // 2. Viterbi DP forward pass
+    val backPtr = Array(numFrames) { IntArray(numStates) }
+    var dpPrev = FloatArray(numStates)
+    var dpCurr = FloatArray(numStates)
+    val frameConfidences = FloatArray(numFrames)
+    val bestEmissionPerFrame = Array(numFrames) { FloatArray(numStates) }
+
+    for (t in 0 until numFrames) {
+      val chroma = integratedChroma[t]
+      val bass = integratedBass[t]
+      var bestBassIdx = -1
+      var bestBassVal = 0f
+      for (i in 0 until 12) {
+        if (bass[i] > bestBassVal) {
+          bestBassVal = bass[i]
+          bestBassIdx = i
+        }
+      }
+      val hasClearBass = bestBassVal >= 0.35f
+
+      val scores = bestEmissionPerFrame[t]
+      for (s in 0 until numStates) {
+        scores[s] = if (frameActive[t]) {
+          val (root, quality) = states[s]
+          engine.scoreChordTemplate(
+            chroma = chroma,
+            bassChroma = bass,
+            root = root,
+            quality = quality,
+            hasClearBass = hasClearBass,
+            bestBassIdx = bestBassIdx,
+            bestBassVal = bestBassVal,
+          )
+        } else {
+          0f
+        }
+      }
+
+      if (t == 0) {
+        for (s in 0 until numStates) {
+          dpPrev[s] = scores[s]
+          backPtr[0][s] = s
+        }
+      } else {
+        var best1Val = Float.NEGATIVE_INFINITY
+        var best1Idx = 0
+        var best2Val = Float.NEGATIVE_INFINITY
+        var best2Idx = 0
+        for (s in 0 until numStates) {
+          val v = dpPrev[s]
+          if (v > best1Val) {
+            best2Val = best1Val
+            best2Idx = best1Idx
+            best1Val = v
+            best1Idx = s
+          } else if (v > best2Val) {
+            best2Val = v
+            best2Idx = s
+          }
+        }
+
+        val penalty = if (frameActive[t]) preset.switchPenalty else 0.05f
+        var maxCurr = Float.NEGATIVE_INFINITY
+
+        for (s in 0 until numStates) {
+          val stayScore = dpPrev[s]
+          val altPrevIdx = if (best1Idx != s) best1Idx else best2Idx
+          val altPrevVal = if (best1Idx != s) best1Val else best2Val
+          val switchScore = altPrevVal - penalty
+
+          val bestPrevScore = if (stayScore >= switchScore) {
+            backPtr[t][s] = s
+            stayScore
+          } else {
+            backPtr[t][s] = altPrevIdx
+            switchScore
+          }
+          val total = bestPrevScore + scores[s]
+          dpCurr[s] = total
+          if (total > maxCurr) maxCurr = total
+        }
+
+        // Normalize to prevent floating-point overflow on long songs
+        for (s in 0 until numStates) {
+          dpCurr[s] -= maxCurr
+        }
+        val tmp = dpPrev
+        dpPrev = dpCurr
+        dpCurr = tmp
+      }
+    }
+
+    // 3. Backtrack best state sequence
+    val path = IntArray(numFrames)
+    var lastBestIdx = 0
+    var lastBestScore = Float.NEGATIVE_INFINITY
+    for (s in 0 until numStates) {
+      if (dpPrev[s] > lastBestScore) {
+        lastBestScore = dpPrev[s]
+        lastBestIdx = s
+      }
+    }
+    path[numFrames - 1] = lastBestIdx
+    for (t in numFrames - 1 downTo 1) {
+      path[t - 1] = backPtr[t][path[t]]
+    }
+
+    for (t in 0 until numFrames) {
+      val s = path[t]
+      val rawScore = bestEmissionPerFrame[t][s]
+      frameConfidences[t] = (rawScore * 0.88f + 0.14f).coerceIn(0.35f, 0.99f)
+    }
+
+    // 4. Build initial contiguous segments (skipping purely silent leading/trailing spans)
+    data class MutableSeg(
+      var startMs: Long,
+      var endMs: Long,
+      val rootIndex: Int,
+      val quality: ChordQuality,
+      var confidenceSum: Float,
+      var frameCount: Int,
+    )
+
+    val rawSegments = ArrayList<MutableSeg>()
+    for (t in 0 until numFrames) {
+      if (!frameActive[t]) continue
+      val (root, quality) = states[path[t]]
+      val ts = rawFrames[t].timestampMs
+      val prev = rawSegments.lastOrNull()
+      if (prev != null && prev.rootIndex == root && prev.quality == quality) {
+        prev.endMs = ts
+        prev.confidenceSum += frameConfidences[t]
+        prev.frameCount++
+      } else {
+        if (prev != null) {
+          prev.endMs = ts
+        }
+        rawSegments.add(
+          MutableSeg(
+            startMs = if (rawSegments.isEmpty() && ts < 800L) 0L else ts,
+            endMs = ts + 100L,
+            rootIndex = root,
+            quality = quality,
+            confidenceSum = frameConfidences[t],
+            frameCount = 1,
+          ),
+        )
+      }
+    }
+
+    if (rawSegments.isEmpty()) return emptyList()
+    rawSegments.last().endMs = maxOf(totalDurationMs, rawSegments.last().startMs + 500L)
+
+    // 5. Enforce minimum segment duration (absorb micro-segments into neighbors) & merge duplicates
+    val filtered = ArrayList<MutableSeg>()
+    for (seg in rawSegments) {
+      val dur = seg.endMs - seg.startMs
+      if (dur < preset.minSegmentMs && filtered.isNotEmpty()) {
+        filtered.last().endMs = seg.endMs
+      } else {
+        filtered.add(seg)
+      }
+    }
+
+    val merged = ArrayList<MutableSeg>()
+    for (seg in filtered) {
+      val prev = merged.lastOrNull()
+      if (prev != null && prev.rootIndex == seg.rootIndex && prev.quality == seg.quality) {
+        prev.endMs = seg.endMs
+        prev.confidenceSum += seg.confidenceSum
+        prev.frameCount += seg.frameCount
+      } else {
+        merged.add(seg)
+      }
+    }
+
+    var segId = 1L
+    return merged.map { seg ->
+      val avgConf = (seg.confidenceSum / maxOf(1, seg.frameCount)).coerceIn(0.40f, 0.99f)
+      val match = ChordMatch(
+        rootIndex = seg.rootIndex,
+        quality = seg.quality,
+        displayName = seg.quality.formatName(seg.rootIndex, notation),
+        subtitleIndonesian = seg.quality.formatIndonesianSubtitle(seg.rootIndex, notation),
+        confidence = avgConf,
+        activeNotes = seg.quality.chordNotes(seg.rootIndex, notation),
+        bassNote = null,
+      )
+      SongChordSegment(
+        id = segId++,
+        startMs = seg.startMs,
+        endMs = seg.endMs,
+        chord = match,
+        voicing = GuitarChordCatalog.getVoicing(seg.rootIndex, seg.quality),
+      )
     }
   }
 
@@ -324,121 +676,6 @@ class SongChordAnalyzer(
     return resampled
   }
 
-  internal fun buildCleanSegments(
-    rawFrames: List<RawFramePrediction>,
-    totalDurationMs: Long,
-    notation: PitchNotation,
-  ): List<SongChordSegment> {
-    if (rawFrames.isEmpty()) return emptyList()
-
-    // Mode filter over a sliding 5-frame (~460ms) window to suppress transient strum glitches
-    val smoothed = ArrayList<RawFramePrediction>(rawFrames.size)
-    for (i in rawFrames.indices) {
-      val start = maxOf(0, i - 2)
-      val end = minOf(rawFrames.lastIndex, i + 2)
-      val counts = HashMap<Pair<Int, ChordQuality>, MutableList<ChordMatch>>()
-      for (j in start..end) {
-        val ch = rawFrames[j].chord ?: continue
-        val key = ch.rootIndex to ch.quality
-        counts.getOrPut(key) { ArrayList() }.add(ch)
-      }
-      val bestGroup = counts.values.maxByOrNull { group ->
-        group.size + group.sumOf { it.confidence.toDouble() } * 0.25
-      }
-      val chosen = bestGroup?.maxByOrNull { it.confidence }?.let { ch ->
-        ch.copy(
-          displayName = ch.quality.formatName(ch.rootIndex, notation),
-          subtitleIndonesian = ch.quality.formatIndonesianSubtitle(ch.rootIndex, notation),
-          activeNotes = ch.quality.chordNotes(ch.rootIndex, notation),
-        )
-      }
-      smoothed.add(rawFrames[i].copy(chord = chosen))
-    }
-
-    // Merge consecutive frames sharing the same chord
-    val merged = ArrayList<SongChordSegment>()
-    var segId = 1L
-    var activeChord: ChordMatch? = null
-    var segStartMs = 0L
-
-    for (i in smoothed.indices) {
-      val frame = smoothed[i]
-      val ch = frame.chord
-      if (ch == null) {
-        if (activeChord != null) {
-          val endMs = frame.timestampMs.coerceAtLeast(segStartMs + 250L)
-          if (endMs - segStartMs >= 350L) {
-            merged.add(
-              SongChordSegment(
-                id = segId++,
-                startMs = segStartMs,
-                endMs = endMs,
-                chord = activeChord,
-                voicing = GuitarChordCatalog.getVoicing(activeChord.rootIndex, activeChord.quality),
-              ),
-            )
-          }
-          activeChord = null
-        }
-        continue
-      }
-
-      if (activeChord == null) {
-        activeChord = ch
-        segStartMs = if (merged.isEmpty() && frame.timestampMs < 500L) 0L else frame.timestampMs
-      } else if (activeChord.rootIndex != ch.rootIndex || activeChord.quality != ch.quality) {
-        val endMs = frame.timestampMs
-        if (endMs - segStartMs >= 350L) {
-          merged.add(
-            SongChordSegment(
-              id = segId++,
-              startMs = segStartMs,
-              endMs = endMs,
-              chord = activeChord,
-              voicing = GuitarChordCatalog.getVoicing(activeChord.rootIndex, activeChord.quality),
-            ),
-          )
-          segStartMs = endMs
-        }
-        activeChord = ch
-      } else if (ch.confidence > activeChord.confidence) {
-        activeChord = ch
-      }
-    }
-
-    if (activeChord != null) {
-      val finalEnd = maxOf(totalDurationMs, segStartMs + 400L)
-      merged.add(
-        SongChordSegment(
-          id = segId,
-          startMs = segStartMs,
-          endMs = finalEnd,
-          chord = activeChord,
-          voicing = GuitarChordCatalog.getVoicing(activeChord.rootIndex, activeChord.quality),
-        ),
-      )
-    }
-
-    // Merge adjacent identical segments that may remain after short-blip removal
-    val finalClean = ArrayList<SongChordSegment>(merged.size)
-    for (seg in merged) {
-      val prev = finalClean.lastOrNull()
-      if (prev != null &&
-        prev.chord.rootIndex == seg.chord.rootIndex &&
-        prev.chord.quality == seg.chord.quality
-      ) {
-        finalClean[finalClean.lastIndex] = prev.copy(
-          endMs = seg.endMs,
-          chord = if (seg.chord.confidence > prev.chord.confidence) seg.chord else prev.chord,
-        )
-      } else {
-        finalClean.add(seg)
-      }
-    }
-
-    return finalClean
-  }
-
   private fun downsampleEnvelope(samples: List<Float>, targetBars: Int): List<Float> {
     if (samples.isEmpty()) return List(targetBars) { 0.1f }
     if (samples.size <= targetBars) return samples
@@ -488,12 +725,6 @@ class SongChordAnalyzer(
       }
     }
   }
-
-  internal data class RawFramePrediction(
-    val timestampMs: Long,
-    val rms: Float,
-    val chord: ChordMatch?,
-  )
 
   private class FloatRingCollector(capacity: Int) {
     private var buf = FloatArray(capacity)

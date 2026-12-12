@@ -3,7 +3,9 @@ package com.example
 import com.example.audio.ChordDetectorEngine
 import com.example.audio.ChordMatch
 import com.example.audio.ChordQuality
+import com.example.audio.ChordStabilityPreset
 import com.example.audio.PitchNotation
+import com.example.audio.RawSongChromaFrame
 import com.example.audio.SensitivityLevel
 import com.example.audio.SongChordAnalyzer
 import com.example.audio.YinPitchDetector
@@ -16,6 +18,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.random.Random
 
 class ChordDetectorEngineTest {
 
@@ -43,11 +46,11 @@ class ChordDetectorEngineTest {
     return buffer
   }
 
-  private fun detectStableChord(frets: List<Int>): com.example.audio.ChordMatch? {
+  private fun detectStableChord(frets: List<Int>): ChordMatch? {
     val engine = ChordDetectorEngine(sampleRate = 44100, fftSize = 8192)
     val frame = synthesizeGuitarChordFrame(frets)
-    var result: com.example.audio.ChordMatch? = null
-    repeat(3) {
+    var result: ChordMatch? = null
+    repeat(4) {
       result = engine.analyzeFrame(
         samples = frame,
         rmsThreshold = SensitivityLevel.MEDIUM.rmsThreshold,
@@ -138,46 +141,72 @@ class ChordDetectorEngineTest {
   }
 
   @Test
-  fun `song chord analyzer merges frames and filters single-frame glitches`() {
-    val analyzer = SongChordAnalyzer()
-    fun matchOf(root: Int, quality: ChordQuality, conf: Float = 0.85f) = ChordMatch(
-      rootIndex = root,
-      quality = quality,
-      displayName = quality.formatName(root, PitchNotation.SHARP),
-      subtitleIndonesian = quality.formatIndonesianSubtitle(root, PitchNotation.SHARP),
-      confidence = conf,
-      activeNotes = quality.chordNotes(root, PitchNotation.SHARP),
-      bassNote = null,
+  fun `guitar focus features score higher tonality for harmonic chords than percussive noise`() {
+    val engine = ChordDetectorEngine(sampleRate = 44100, fftSize = 8192)
+    val harmonicFrame = synthesizeGuitarChordFrame(listOf(-1, 3, 2, 0, 1, 0))
+    val rng = Random(42)
+    val noiseFrame = FloatArray(8192) { (rng.nextFloat() * 2f - 1f) * 0.25f }
+
+    val harmonicFeatures = engine.extractRawGuitarFeatures(harmonicFrame, guitarFocusMode = true)
+    val noiseFeatures = engine.extractRawGuitarFeatures(noiseFrame, guitarFocusMode = true)
+
+    assertTrue(
+      "Harmonic guitar chord (${harmonicFeatures.tonality}) must exceed broadband noise (${noiseFeatures.tonality})",
+      harmonicFeatures.tonality > noiseFeatures.tonality + 0.25f,
     )
+  }
 
-    val cMatch = matchOf(0, ChordQuality.MAJOR)
-    val glitchMatch = matchOf(6, ChordQuality.DIM, 0.55f)
-    val gMatch = matchOf(7, ChordQuality.MAJOR)
+  @Test
+  fun `song chord analyzer viterbi decoder ignores transient glitches under STABIL preset`() {
+    val analyzer = SongChordAnalyzer()
 
-    // 10 frames of C (0..900ms, with a 1-frame glitch at 400ms), followed by 10 frames of G (1000..1900ms)
-    val frames = (0 until 20).map { i ->
-      val chord = when {
-        i == 4 -> glitchMatch
-        i < 10 -> cMatch
-        else -> gMatch
-      }
-      SongChordAnalyzer.RawFramePrediction(
+    fun chromaFor(notes: List<Int>, scale: Float = 1f): FloatArray {
+      val arr = FloatArray(12)
+      notes.forEach { pc -> arr[pc] = scale }
+      return arr
+    }
+
+    val cChroma = chromaFor(listOf(0, 4, 7))
+    val cBass = chromaFor(listOf(0))
+    val gChroma = chromaFor(listOf(7, 11, 2))
+    val gBass = chromaFor(listOf(7))
+    val drumOrVocalGlitchChroma = chromaFor(listOf(1, 6, 10))
+    val glitchBass = chromaFor(listOf(6))
+
+    // ~2.0s of C (22 frames @ 100ms) with a 2-frame low-tonality vocal/drum burst,
+    // followed by ~2.0s of G (22 frames @ 100ms).
+    val frames = (0 until 44).map { i ->
+      val isGlitch = i in 9..10
+      val isC = i < 22
+      RawSongChromaFrame(
         timestampMs = i * 100L,
-        rms = 0.1f,
-        chord = chord,
+        rms = 0.12f,
+        tonality = if (isGlitch) 0.15f else 0.85f,
+        chroma = when {
+          isGlitch -> drumOrVocalGlitchChroma
+          isC -> cChroma
+          else -> gChroma
+        },
+        bassChroma = when {
+          isGlitch -> glitchBass
+          isC -> cBass
+          else -> gBass
+        },
       )
     }
 
-    val segments = analyzer.buildCleanSegments(
+    val segments = analyzer.decodeGuitarChordSequence(
       rawFrames = frames,
-      totalDurationMs = 2000L,
+      totalDurationMs = 4400L,
+      rmsThreshold = 0.01f,
       notation = PitchNotation.SHARP,
+      preset = ChordStabilityPreset.STABIL,
     )
 
     assertEquals(2, segments.size)
     assertEquals("C", segments[0].chord.displayName)
     assertEquals(0L, segments[0].startMs)
     assertEquals("G", segments[1].chord.displayName)
-    assertEquals(2000L, segments[1].endMs)
+    assertEquals(4400L, segments[1].endMs)
   }
 }

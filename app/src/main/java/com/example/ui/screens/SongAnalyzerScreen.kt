@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.ChordStabilityPreset
 import com.example.audio.SongAnalysisResult
 import com.example.audio.SongChordSegment
 import com.example.data.GuitarChordVoicing
@@ -89,6 +90,7 @@ fun SongAnalyzerScreen(
   onSkipBy: (Long) -> Unit,
   onToggleSpeed: () -> Unit,
   onPlayChordPreview: (GuitarChordVoicing) -> Unit,
+  onSelectStabilityPreset: (ChordStabilityPreset) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val songState = state.songState
@@ -153,6 +155,10 @@ fun SongAnalyzerScreen(
         AnalyzingSongCard(progress = songState.progress)
       } else if (songState.result == null) {
         EmptySongImportCard(onPickSong = launchAudioPicker)
+        ChordStabilitySelector(
+          selectedPreset = songState.stabilityPreset,
+          onSelectPreset = onSelectStabilityPreset,
+        )
       } else {
         val result = songState.result
         val activeSegment = songState.currentSegmentAt(songState.positionMs)
@@ -251,6 +257,12 @@ fun SongAnalyzerScreen(
             onSeekTo = onSeekTo,
           )
         }
+
+        // Guitar-focus stability preset selector (re-segments instantaneously)
+        ChordStabilitySelector(
+          selectedPreset = songState.stabilityPreset,
+          onSelectPreset = onSelectStabilityPreset,
+        )
 
         // Waveform Scrubber & Player Controls
         SongPlayerControlCard(
@@ -810,6 +822,50 @@ private fun SongPlayerControlCard(
               contentDescription = "Maju 5 detik",
             )
           }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChordStabilitySelector(
+  selectedPreset: ChordStabilityPreset,
+  onSelectPreset: (ChordStabilityPreset) -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = MaterialTheme.colorScheme.surface,
+    modifier = Modifier
+      .fillMaxWidth()
+      .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp)),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = "Mode Fokus Chord Gitar",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      Text(
+        text = "Menahan perubahan diagram dari suara vokal, drum, atau melodi cepat agar tetap mengikuti harmoni gitar.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        ChordStabilityPreset.entries.forEach { preset ->
+          FilterChip(
+            selected = selectedPreset == preset,
+            onClick = { onSelectPreset(preset) },
+            label = { Text(preset.label) },
+            modifier = Modifier.testTag("stability_preset_${preset.name.lowercase()}"),
+          )
         }
       }
     }
